@@ -22,11 +22,13 @@ DOWNLOAD_DIR = BASE_DIR / "downloads"
 def _build_cmd(ytdlp, fmt, template, url):
     if fmt["ext"] == "mp4":
         return [ytdlp, "--no-warnings", "--newline",
+                "--extractor-args", "youtube:player_client=android,web",
                 "-f", "bestvideo+bestaudio/best",
                 "--merge-output-format", "mp4",
                 "-o", template, url]
     audio_q = fmt["bitrate"] if fmt["bitrate"] else "0"
     return [ytdlp, "--no-warnings", "--newline",
+            "--extractor-args", "youtube:player_client=android,web",
             "-f", "bestaudio/best",
             "--extract-audio", "--audio-format", fmt["ext"],
             "--audio-quality", audio_q,
@@ -112,6 +114,8 @@ def _run_ytdlp(cmd, prefix=""):
                     pct = min(float(m.group(1)), 100)
                     progress.update(task, completed=pct, description=f"[bold bright_red]{prefix}Descargando...")
                 dest_m = re.search(r'Destination:\s*(.+)', line)
+                if not dest_m:
+                    dest_m = re.search(r'\[download\]\s+(.+?)\s+has already been downloaded', line)
                 if dest_m:
                     filepath = Path(dest_m.group(1).strip())
             elif "[ExtractAudio]" in line:
@@ -121,12 +125,25 @@ def _run_ytdlp(cmd, prefix=""):
                     filepath = Path(dest_m.group(1).strip())
             elif "[Metadata]" in line:
                 progress.update(task, description=f"[dim white]{prefix}Imagen y metadata incorporada...")
-            elif "[EmbedThumbnail]" in line:
-                progress.update(task, description=f"[dim white]{prefix}Imagen y metadata incorporada...")
-            elif "[Merger]" in line:
-                dest_m = re.search(r'into\s+"(.+)"', line)
+                dest_m = re.search(r'Destination:\s*(.+)', line)
                 if dest_m:
                     filepath = Path(dest_m.group(1).strip())
+            elif "[EmbedThumbnail]" in line:
+                progress.update(task, description=f"[dim white]{prefix}Imagen y metadata incorporada...")
+                dest_m = re.search(r'Destination:\s*(.+)', line)
+                if dest_m:
+                    filepath = Path(dest_m.group(1).strip())
+            elif "[Merger]" in line:
+                dest_m = re.search(r'into\s+"(.+)"', line)
+                if not dest_m:
+                    dest_m = re.search(r'Merging formats into "(.+)"', line)
+                if not dest_m:
+                    dest_m = re.search(r'Destination:\s*(.+)', line)
+                if dest_m:
+                    filepath = Path(dest_m.group(1).strip())
+            elif "Deleting original file" in line:
+                # yt-dlp deleting temp files after merge
+                pass
 
         process.wait()
 

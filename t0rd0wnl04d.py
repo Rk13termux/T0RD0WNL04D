@@ -8,6 +8,7 @@ from ui.interface import show_banner, show_menu, show_section_header, show_forma
 from core.downloader import single as download_single, playlist as download_playlist, batch as download_batch
 from core.video_downloader import single as video_single, playlist as video_playlist, batch as video_batch
 from core.spotify import import_from_spotify
+from core.transcriber import transcriber_menu
 from core.utils import FORMATS, search_youtube
 from core.metadata_fixer import fix_folder, interactive_browser
 from core.tools_rk13 import tools_rk13_menu
@@ -32,7 +33,7 @@ def handle_menu():
         choice = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
 
         # --- EXIT ---
-        if choice == "12":
+        if choice == "13":
             console.print("[yellow]Hasta luego![/yellow]")
             break
 
@@ -53,6 +54,12 @@ def handle_menu():
             clear()
             download_dir = config_menu(download_dir)
             press_enter()
+            continue
+
+        # --- TRANSCRIBER ---
+        if choice == "12":
+            clear()
+            transcriber_menu(download_dir)
             continue
 
         # ===== OPTION 1: SPOTIFY =====

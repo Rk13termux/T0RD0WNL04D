@@ -20,11 +20,14 @@ DOWNLOAD_DIR = BASE_DIR / "downloads"
 
 
 def _build_video_cmd(ytdlp, fmt, template, url):
-    return [ytdlp, "--no-warnings", "--newline",
-            "--embed-thumbnail",
-            "--embed-metadata",
-            "-f", fmt["quality"],
-            "-o", template, url]
+    cmd = [ytdlp, "--no-warnings", "--newline",
+           "--extractor-args", "youtube:player_client=android,web",
+           "-f", fmt["quality"],
+           "-o", template, url]
+    if fmt["ext"] == "mp4":
+        cmd += ["--merge-output-format", "mp4"]
+    cmd += ["--embed-thumbnail", "--embed-metadata"]
+    return cmd
 
 
 def single(url, fmt_key, output_dir=None):

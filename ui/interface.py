@@ -105,7 +105,8 @@ def show_menu():
     table.add_row("[9]", "\U0001f4d6 Ver Registro")
     table.add_row("[10]", "\U0001f6e0\ufe0f T00L5RK13")
     table.add_row("[11]", "\u2699\ufe0f Ajustes App")
-    table.add_row("[12]", "\U0001f6aa Salir App")
+    table.add_row("[12]", "\U0001f399\ufe0f Transcribir")
+    table.add_row("[13]", "\U0001f6aa Salir App")
     console.print(table)
 
 def show_info_panel(info):
