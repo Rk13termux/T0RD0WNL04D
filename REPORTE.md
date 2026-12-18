@@ -1,5 +1,8 @@
 # T0RD0WNL04D — Reporte Técnico Completo
 
+**Creador:** SEBASTIAN LARA
+**Repositorio:** https://github.com/Rk13termux/T0RD0WNL04D
+
 ---
 
 ## 1. Descripción General
@@ -8,6 +11,8 @@ Aplicación CLI (interfaz de línea de comandos) para descargar audio/video desd
 
 | Atributo | Valor |
 |----------|-------|
+| **Creador** | SEBASTIAN LARA |
+| **Repositorio** | https://github.com/Rk13termux/T0RD0WNL04D |
 | **Lenguaje** | Python 3.14 |
 | **Paradigma** | Programación estructurada / imperativa (sin clases ni OOP, excepto uso de librerías externas) |
 | **Entry point** | `t0rd0wnl04d.py` (369 líneas) |
