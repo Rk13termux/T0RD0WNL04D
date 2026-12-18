@@ -4,20 +4,20 @@ from pathlib import Path
 
 from rich.console import Console
 
-from ui.interface import show_banner, show_menu, show_section_header, show_formats_table, show_video_formats_table, show_urls_table, show_search_results, config_menu, clear, prompt_ask, press_enter, confirm_ask
+from ui.interface import show_banner, show_menu, show_section_header, show_formats_table, show_video_formats_table, show_urls_table, show_search_results, config_menu, clear, prompt_ask, press_enter, confirm_ask, ask_format
 from core.downloader import single as download_single, playlist as download_playlist, batch as download_batch
 from core.video_downloader import single as video_single, playlist as video_playlist, batch as video_batch
 from core.spotify import import_from_spotify
 from core.transcriber import transcriber_menu
-from core.utils import FORMATS, search_youtube
+from core.utils import FORMATS, VIDEO_FORMATS, search_youtube
 from core.metadata_fixer import fix_folder, interactive_browser
 from core.tools_rk13 import tools_rk13_menu
+from core.paths import resolve_download_dir
 from data import history
 
 console = Console()
 BASE_DIR = Path(__file__).parent
-DOWNLOAD_DIR = BASE_DIR / "downloads"
-DOWNLOAD_DIR.mkdir(exist_ok=True)
+DOWNLOAD_DIR = resolve_download_dir()
 
 def is_playlist_url(url):
     return "playlist" in url.lower() or "list=" in url.lower()
@@ -77,13 +77,15 @@ def handle_menu():
 
             if results is None:
                 console.print("[red]No se pudo procesar el link de Spotify[/red]")
+                press_enter()
                 continue
 
             if not results:
                 console.print("[yellow]No se encontraron coincidencias en YouTube[/yellow]")
+                press_enter()
                 continue
 
-            only_urls = [url for _, url in results]
+            only_urls = [r["url"] for r in results]
             label = item_name or "Spotify"
 
             clear()
@@ -97,11 +99,11 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
+            fmt_key = ask_format(FORMATS.keys())
 
-            only_titles = [t for t, _ in results]
             clear()
-            download_batch(only_urls, fmt_key, label, download_dir, titles=only_titles)
+            # Ya se confirmó aquí arriba: no volver a preguntar dentro de batch.
+            download_batch(only_urls, fmt_key, label, download_dir, tracks=results, confirm=False)
 
             if not confirm_ask("\n  Importar otra playlist?"):
                 console.print("[yellow]Hasta luego![/yellow]")
@@ -161,19 +163,18 @@ def handle_menu():
             if single_mode:
                 show_section_header("INFORMACION")
                 url = selected[0]["url"]
-                success = download_single(url, "3", None)
+                success = download_single(url, "1", None)
                 if not success and confirm_ask("  Reintentar con otro formato?"):
                     show_formats_table()
-                    fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+                    fmt_key = ask_format(FORMATS.keys())
                     download_single(url, fmt_key, None)
             else:
                 show_section_header("SELECCIONE FORMATO")
                 show_formats_table()
-                fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
+                fmt_key = ask_format(FORMATS.keys())
                 only_urls = [r["url"] for r in selected]
-                only_titles = [r["title"] for r in selected]
                 clear()
-                download_batch(only_urls, fmt_key, "Busqueda YouTube", download_dir, titles=only_titles)
+                download_batch(only_urls, fmt_key, "Busqueda YouTube", download_dir, tracks=selected)
 
             if not confirm_ask("\n  Buscar otra cosa?"):
                 console.print("[yellow]Hasta luego![/yellow]")
@@ -195,7 +196,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
+            fmt_key = ask_format(FORMATS.keys())
             custom_dir = prompt_ask("  [bright_red]Directorio destino[/bright_red] (Enter para default)", default="")
             out_dir = custom_dir.strip() or None
 
@@ -204,7 +205,7 @@ def handle_menu():
             success = download_single(url, fmt_key, out_dir)
             if not success and confirm_ask("  Reintentar con otro formato?"):
                 show_formats_table()
-                fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+                fmt_key = ask_format(FORMATS.keys())
                 download_single(url, fmt_key, out_dir)
 
             if not confirm_ask("\n  Descargar otro?"):
@@ -226,7 +227,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
+            fmt_key = ask_format(FORMATS.keys())
             custom_dir = prompt_ask("  [bright_red]Directorio destino[/bright_red] (Enter para default)", default="")
             out_dir = custom_dir.strip() or None
 
@@ -265,7 +266,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="3")
+            fmt_key = ask_format(FORMATS.keys())
 
             clear()
             download_batch(urls, fmt_key, folder_name, download_dir)
@@ -290,7 +291,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_video_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+            fmt_key = ask_format(VIDEO_FORMATS.keys())
             custom_dir = prompt_ask("  [bright_red]Directorio destino[/bright_red] (Enter para default)", default="")
             out_dir = custom_dir.strip() or None
 
@@ -299,7 +300,7 @@ def handle_menu():
             success = video_single(url, fmt_key, out_dir)
             if not success and confirm_ask("  Reintentar con otra calidad?"):
                 show_video_formats_table()
-                fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+                fmt_key = ask_format(VIDEO_FORMATS.keys())
                 video_single(url, fmt_key, out_dir)
 
             if not confirm_ask("\n  Descargar otro?"):
@@ -321,7 +322,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_video_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+            fmt_key = ask_format(VIDEO_FORMATS.keys())
             custom_dir = prompt_ask("  [bright_red]Directorio destino[/bright_red] (Enter para default)", default="")
             out_dir = custom_dir.strip() or None
 
@@ -360,7 +361,7 @@ def handle_menu():
             clear()
             show_section_header("SELECCIONE FORMATO")
             show_video_formats_table()
-            fmt_key = prompt_ask("  [bright_red]3L3G1R 0PC10N[/bright_red] [bright_red]\u28ff[/bright_red]", default="1")
+            fmt_key = ask_format(VIDEO_FORMATS.keys())
 
             clear()
             video_batch(urls, fmt_key, folder_name, download_dir)

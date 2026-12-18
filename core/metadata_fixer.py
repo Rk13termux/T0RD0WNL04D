@@ -1,6 +1,5 @@
 import re
 import base64
-import urllib.parse
 from pathlib import Path
 
 from rich.console import Console
@@ -8,9 +7,13 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.align import Align
 from rich import box
-from rich.progress import Progress, TextColumn, BarColumn
-from core.cover import _resolve_cover_url, _download_cover, CACHE_DIR
+from rich.markup import escape
+from core.cover import (
+    _resolve_cover_url, _clean_title, materialize_cover, normalize_image,
+    fallback_cover, list_candidates, save_override, generate_placeholder,
+)
 from ui.interface import show_section_header, press_enter, prompt_ask, confirm_ask
+from ui.theme import steps_progress
 
 console = Console()
 
@@ -125,7 +128,8 @@ def _read_tags(filepath):
                 info["artist"] = str(audio.tags.get("TPE1", [""])[0])
                 info["title"] = str(audio.tags.get("TIT2", [""])[0])
                 info["album"] = str(audio.tags.get("TALB", [""])[0])
-                info["has_cover"] = "APIC" in audio.tags
+                info["has_cover"] = any(
+                    str(key).startswith("APIC") for key in audio.tags.keys())
 
         elif ext == ".m4a":
             from mutagen.mp4 import MP4
@@ -245,21 +249,16 @@ def _guess_artist_title(filepath):
     name = filepath.stem
     m = re.match(r'^(.+?)\s*[-–]\s*(.+)$', name)
     if m:
-        return m.group(1).strip(), m.group(2).strip()
-    return "", name.strip()
+        return m.group(1).strip(), _clean_title(m.group(2).strip())
+    return "", _clean_title(name.strip())
 
 
 def _apply_metadata_fix(filepath, meta):
     """Apply corrected metadata + cover to a single file."""
-    ext = filepath.suffix.lower()
-    track = meta["track"]
     artist = meta["artist"]
+    track = meta["track"]
     album = meta.get("album", "")
-    art_url = meta.get("art_url", "")
-    cover_path = None
-    if art_url:
-        cache_key = urllib.parse.quote(f"{artist}_{track}")
-        cover_path = _download_cover(art_url, cache_key)
+    cover_path = materialize_cover(meta, f"{artist}_{track}")
     _write_tags(filepath, artist, track, album, cover_path)
 
 
@@ -296,15 +295,15 @@ def scan_for_browser(folder_path):
 
 def _show_file_detail_panel(status):
     """Display a Rich panel with detailed file info."""
-    artist = status.get("artist") or "[dim]sin tags[/dim]"
-    title = status.get("title") or "[dim]sin tags[/dim]"
-    album = status.get("album") or "[dim]sin album[/dim]"
+    artist = escape(status["artist"]) if status.get("artist") else "[dim]sin tags[/dim]"
+    title = escape(status["title"]) if status.get("title") else "[dim]sin tags[/dim]"
+    album = escape(status["album"]) if status.get("album") else "[dim]sin album[/dim]"
     cover = "[green]✓ tiene portada[/green]" if status.get("has_cover") else "[red]✗ sin portada[/red]"
 
     grid = Table.grid(padding=(0, 1))
     grid.add_column(style="bold yellow", justify="right")
     grid.add_column(style="white")
-    grid.add_row("Archivo:", status["filepath"].name)
+    grid.add_row("Archivo:", escape(status["filepath"].name))
     grid.add_row("Artista:", artist)
     grid.add_row("Título:", title)
     grid.add_row("Álbum:", album)
@@ -320,18 +319,29 @@ def _show_file_detail_panel(status):
 
 
 def _fix_single_file(filepath):
-    """Fix a single audio file: metadata + cover via iTunes."""
+    """Fix a single audio file: metadata + cover via the full chain."""
     artist, title = _guess_artist_title(filepath)
     if not title:
         return False, "no se pudo identificar la canción"
 
     result = _resolve_cover_url(artist, title)
-    if not result:
-        return False, "sin carátula disponible"
-
     try:
-        _apply_metadata_fix(filepath, result)
-        return True, f"{result['artist']} - {result['track']}"
+        if result:
+            _apply_metadata_fix(filepath, result)
+            return True, f"{result['artist']} - {result['track']}"
+
+        cover_path = fallback_cover(filepath, artist, title)
+        if not cover_path:
+            return False, "sin carátula disponible"
+        info = _read_tags(filepath)
+        _write_tags(
+            filepath,
+            info["artist"] or artist,
+            info["title"] or title,
+            info["album"],
+            cover_path,
+        )
+        return True, "portada de respaldo aplicada"
     except Exception as e:
         return False, str(e)
 
@@ -343,26 +353,132 @@ def _recover_single(filepath):
         return False, "no se pudo identificar la canción"
 
     result = _resolve_cover_url(artist, title)
-    if not result or not result.get("art_url"):
-        return False, "sin portada disponible"
-
     try:
-        cache_key = urllib.parse.quote(f"{result['artist']}_{result['track']}")
-        cover_path = _download_cover(result["art_url"], cache_key)
+        cover_path = materialize_cover(result) if result else None
         if not cover_path:
-            return False, "no se pudo descargar la portada"
+            cover_path = fallback_cover(filepath, artist, title)
+        if not cover_path:
+            return False, "no se pudo obtener la portada"
 
         info = _read_tags(filepath)
         _write_tags(
             filepath,
-            info["artist"] or result["artist"],
-            info["title"] or result["track"],
-            info["album"] or result.get("album", ""),
+            info["artist"] or (result or {}).get("artist") or artist,
+            info["title"] or (result or {}).get("track") or title,
+            info["album"] or (result or {}).get("album", ""),
             cover_path,
         )
-        return True, f"portada actualizada: {result['artist']} - {result['track']}"
+        if result:
+            return True, f"portada actualizada: {result['artist']} - {result['track']}"
+        return True, "portada de respaldo aplicada"
     except Exception as e:
         return False, str(e)
+
+
+def _apply_cover_ref(filepath, ref, remember=False):
+    """Aplica una portada desde URL o ruta local y opcionalmente la recuerda."""
+    filepath = Path(filepath)
+    artist, title = _guess_artist_title(filepath)
+    ref = str(ref or "").strip()
+    if not ref:
+        return False, "referencia vacía"
+
+    if ref.lower().startswith(("http://", "https://")):
+        cover_path = materialize_cover({"art_url": ref}, f"{artist}_{title}")
+    else:
+        cover_path = normalize_image(ref)
+
+    if not cover_path:
+        return False, "no se pudo leer la imagen"
+
+    info = _read_tags(filepath)
+    _write_tags(
+        filepath,
+        info["artist"] or artist,
+        info["title"] or title,
+        info["album"],
+        cover_path,
+    )
+    if remember and artist and title:
+        save_override(artist, title, ref)
+        return True, "portada aplicada y guardada en covers.json"
+    return True, "portada aplicada"
+
+
+def _manual_cover(filepath):
+    """Selector manual: candidatos, URL, archivo local o portada generada."""
+    from ui.interface import clear
+
+    artist, title = _guess_artist_title(filepath)
+    clear()
+    show_section_header("🖼  ELEGIR PORTADA")
+    console.print(f"  Archivo: [cyan]{filepath.name}[/cyan]")
+    console.print(f"  Búsqueda: [white]{artist or '?'} - {title or '?'}[/white]\n")
+
+    if not title:
+        typed = prompt_ask("  Escribe [bold]Artista - Título[/bold]")
+        if not typed:
+            return
+        artist, _, title = typed.partition(" - ")
+        title = title or typed
+
+    with console.status("[bold yellow]Buscando candidatos...[/bold yellow]"):
+        candidates = list_candidates(artist, title, limit=6)
+
+    if candidates:
+        tbl = Table(box=box.SIMPLE, show_header=True, padding=(0, 1))
+        tbl.add_column("Opción", style="bright_red", width=10)
+        tbl.add_column("Artista", style="cyan", width=16)
+        tbl.add_column("Título", style="white", width=20)
+        tbl.add_column("Álbum", style="dim", width=14)
+        for i, (source, c_artist, c_track, c_album, _url) in enumerate(candidates, 1):
+            tbl.add_row(
+                f"{i}. {source}",
+                escape(str(c_artist)[:16]),
+                escape(str(c_track)[:20]),
+                escape(str(c_album)[:14]),
+            )
+        console.print(tbl)
+        console.print()
+    else:
+        console.print("  [dim]Sin candidatos automáticos[/dim]\n")
+
+    console.print("  [bold]Acciones:[/bold]")
+    console.print("  \\[número] Usar ese candidato")
+    console.print("  \\[u] Pegar URL de imagen")
+    console.print("  \\[f] Ruta de un archivo de imagen")
+    console.print("  \\[g] Generar portada con el tema de la app")
+    console.print("  \\[Enter] Cancelar")
+    console.print()
+
+    action = prompt_ask("  [bright_red]>[/bright_red]").strip()
+
+    ref = None
+    if action.isdigit() and candidates:
+        idx = int(action) - 1
+        if 0 <= idx < len(candidates):
+            ref = candidates[idx][4]
+    elif action.lower() == "u":
+        ref = prompt_ask("  URL de la imagen").strip()
+    elif action.lower() == "f":
+        ref = prompt_ask("  Ruta de la imagen").strip()
+    elif action.lower() == "g":
+        ref = generate_placeholder(artist, title)
+    else:
+        return
+
+    if not ref:
+        console.print("  [red]✗ Referencia inválida[/red]")
+        press_enter()
+        return
+
+    remember = action.lower() != "g"
+    ok, msg = _apply_cover_ref(filepath, ref, remember=remember)
+    if ok:
+        console.print(f"  [green]✓ {escape(msg)}[/green]")
+    else:
+        console.print(f"  [red]✗ {escape(msg)}[/red]")
+    press_enter()
 
 
 def _show_file_menu(filepath):
@@ -376,24 +492,27 @@ def _show_file_menu(filepath):
         console.print("[bold yellow]Acciones disponibles:[/bold yellow]")
         console.print("  [1] 🔄 Corregir metadata + portada")
         console.print("  [2] 🖼  Re-descargar solo portada")
-        console.print("  [3] 🔙 Volver")
+        console.print("  [3] 🎯 Elegir portada manualmente")
+        console.print("  [4] 🔙 Volver")
         console.print()
-        act = prompt_ask("  [bright_red]>[/bright_red]", default="3")
+        act = prompt_ask("  [bright_red]>[/bright_red]", default="4")
         if act == "1":
             ok, msg = _fix_single_file(filepath)
             if ok:
-                console.print(f"  [green]✓ {msg}[/green]")
+                console.print(f"  [green]✓ {escape(msg)}[/green]")
             else:
-                console.print(f"  [red]✗ {msg}[/red]")
+                console.print(f"  [red]✗ {escape(msg)}[/red]")
             press_enter()
         elif act == "2":
             ok, msg = _recover_single(filepath)
             if ok:
-                console.print(f"  [green]✓ {msg}[/green]")
+                console.print(f"  [green]✓ {escape(msg)}[/green]")
             else:
-                console.print(f"  [red]✗ {msg}[/red]")
+                console.print(f"  [red]✗ {escape(msg)}[/red]")
             press_enter()
         elif act == "3":
+            _manual_cover(filepath)
+        elif act == "4":
             break
 
 
@@ -471,9 +590,9 @@ def interactive_browser(start_path):
             ftbl.add_column("Portada", style="yellow", width=10)
 
             for i, info in enumerate(files, file_start):
-                artist = info["artist"][:18] if info["artist"] else "[dim]?[/dim]"
+                artist = escape(info["artist"][:18]) if info["artist"] else "[dim]?[/dim]"
                 cover = "[green]✓[/green]" if info["has_cover"] else "[red]✗[/red]"
-                ftbl.add_row(f"[{i}]", info["filepath"].name[:33], artist, cover)
+                ftbl.add_row(f"[{i}]", escape(info["filepath"].name[:33]), artist, cover)
             console.print(ftbl)
         else:
             console.print("  [dim](sin archivos de audio)[/dim]")
@@ -556,11 +675,7 @@ def fix_folder(folder_path, recursive=False):
     skipped = 0
     errors_count = 0
 
-    with Progress(
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(bar_width=30),
-        console=console,
-    ) as progress:
+    with steps_progress() as progress:
         task = progress.add_task("[cyan]Corrigiendo...", total=len(files))
 
         for filepath in files:
@@ -569,25 +684,45 @@ def fix_folder(folder_path, recursive=False):
             artist, title = _guess_artist_title(filepath)
             if not title:
                 errors_count += 1
-                console.print(f"  [red]✗ {filepath.name}: no se pudo identificar la cancion[/red]")
+                console.print(f"  [red]✗ {escape(filepath.name)}: no se pudo identificar la cancion[/red]")
                 progress.advance(task)
                 continue
 
             result = _resolve_cover_url(artist, title)
-            if not result:
+            if result:
+                try:
+                    _apply_metadata_fix(filepath, result)
+                    fixed += 1
+                    label = f"{result['artist']} - {result['track']}"
+                    console.print(f"  [green]\u2713 {escape(label[:55])}[/green]")
+                except Exception as e:
+                    errors_count += 1
+                    console.print(f"  [red]✗ {escape(filepath.name)}: {escape(str(e))}[/red]")
+                progress.advance(task)
+                continue
+
+            # Sin coincidencia en catálogos: portada de respaldo, sin tocar tags.
+            cover_path = fallback_cover(filepath, artist, title)
+            if not cover_path:
                 skipped += 1
-                console.print(f"  [dim]~ {filepath.name}: sin carátula disponible[/dim]")
+                console.print(f"  [dim]~ {escape(filepath.name)}: sin carátula disponible[/dim]")
                 progress.advance(task)
                 continue
 
             try:
-                _apply_metadata_fix(filepath, result)
+                info = _read_tags(filepath)
+                _write_tags(
+                    filepath,
+                    info["artist"] or artist,
+                    info["title"] or title,
+                    info["album"],
+                    cover_path,
+                )
                 fixed += 1
-                label = f"{result['artist']} - {result['track']}"
-                console.print(f"  [green]\u2713 {label[:55]}[/green]")
+                console.print(f"  [green]\u2713 {escape(filepath.name[:50])} [dim](portada de respaldo)[/dim][/green]")
             except Exception as e:
                 errors_count += 1
-                console.print(f"  [red]✗ {filepath.name}: {e}[/red]")
+                console.print(f"  [red]✗ {escape(filepath.name)}: {escape(str(e))}[/red]")
 
             progress.advance(task)
 

@@ -4,7 +4,6 @@ import json
 import hashlib
 import shutil
 import subprocess
-import urllib.parse
 from pathlib import Path
 
 from rich.console import Console
@@ -12,10 +11,8 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.align import Align
 from rich import box
-from rich.progress import (
-    Progress, TextColumn, BarColumn, SpinnerColumn, TimeElapsedColumn,
-)
-from core.cover import _resolve_cover_url, _download_cover
+from ui.theme import steps_progress
+from core.cover import _resolve_cover_url, materialize_cover, fallback_cover
 
 from core.metadata_fixer import (
     _read_tags, _write_tags, _guess_artist_title, check_file_status,
@@ -335,12 +332,7 @@ def _converter_menu(download_dir):
     dest.mkdir(parents=True, exist_ok=True)
     converted = errors = skipped = 0
 
-    with Progress(
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(bar_width=30),
-        TimeElapsedColumn(),
-        console=console,
-    ) as progress:
+    with steps_progress() as progress:
         task = progress.add_task("[cyan]Convirtiendo...", total=len(to_convert))
 
         for src in to_convert:
@@ -365,23 +357,25 @@ def _converter_menu(download_dir):
                 continue
 
             meta = _resolve_cover_url(artist, title)
-            if not meta:
-                skipped += 1
-                console.print(f"  [dim]~ {dst.name}: convertido, sin carátula[/dim]")
-                progress.advance(task)
-                continue
-
-            cover_path = None
-            if meta.get("art_url"):
-                key = urllib.parse.quote(f"{meta['artist']}_{meta['track']}")
-                cover_path = _download_cover(meta["art_url"], key)
-
             try:
-                _write_tags(dst, meta["artist"], meta["track"],
-                           meta.get("album", ""), cover_path)
-                converted += 1
-                label = f"{meta['artist']} - {meta['track']}"
-                console.print(f"  [green]✓ {label[:55]}[/green]")
+                if meta:
+                    cover_path = materialize_cover(
+                        meta, f"{meta['artist']}_{meta['track']}")
+                    _write_tags(dst, meta["artist"], meta["track"],
+                                meta.get("album", ""), cover_path)
+                    converted += 1
+                    label = f"{meta['artist']} - {meta['track']}"
+                    console.print(f"  [green]✓ {label[:55]}[/green]")
+                else:
+                    cover_path = fallback_cover(dst, artist, title)
+                    if not cover_path:
+                        skipped += 1
+                        console.print(f"  [dim]~ {dst.name}: convertido, sin carátula[/dim]")
+                        progress.advance(task)
+                        continue
+                    _write_tags(dst, artist, title, "", cover_path)
+                    converted += 1
+                    console.print(f"  [green]✓ {dst.name[:50]} [dim](portada de respaldo)[/dim][/green]")
             except Exception as e:
                 errors += 1
                 console.print(f"  [red]✗ {dst.name}: {e}[/red]")
@@ -459,11 +453,7 @@ def _group_duplicates(files, method):
     seen = {}
 
     if method == "hash":
-        with Progress(
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(bar_width=30),
-            console=console,
-        ) as p:
+        with steps_progress() as p:
             t = p.add_task("[yellow]Calculando hashes...", total=len(files))
             for f in files:
                 p.update(t, description=f"[yellow]{f.name[:40]}[/yellow]")

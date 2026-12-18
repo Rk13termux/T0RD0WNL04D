@@ -8,20 +8,20 @@ from rich.align import Align
 from rich.table import Table
 from rich.panel import Panel
 from rich import box
+from rich.markup import escape
 
 from core.utils import get_ytdlp_path, VIDEO_FORMATS, extract_info, extract_playlist_info
 from ui.interface import show_info_panel, confirm_ask
 from data import history
-from core.downloader import _run_ytdlp, _attempt_download
+from core.downloader import _run_ytdlp, _attempt_download, _remove_orphan_images
+from core.paths import resolve_download_dir, safe_dirname
 
 console = Console()
-BASE_DIR = Path(__file__).parent.parent
-DOWNLOAD_DIR = BASE_DIR / "downloads"
+DOWNLOAD_DIR = resolve_download_dir()
 
 
 def _build_video_cmd(ytdlp, fmt, template, url):
     cmd = [ytdlp, "--no-warnings", "--newline",
-           "--extractor-args", "youtube:player_client=android,web",
            "-f", fmt["quality"],
            "-o", template, url]
     if fmt["ext"] == "mp4":
@@ -62,6 +62,7 @@ def single(url, fmt_key, output_dir=None):
         if not ok:
             for err in error_msgs:
                 console.print(f"[red]  {err}[/red]")
+            _remove_orphan_images(out_dir, before)
             console.print("\n[bold red]✗ Error durante la descarga[/bold red]")
             return False
 
@@ -95,6 +96,7 @@ def _download_track(url, fmt, out_dir, index, total):
         if not ok:
             for err in error_msgs:
                 console.print(f"[red]  {err}[/red]")
+            _remove_orphan_images(out_dir, before)
             return False, None
 
     return True, filepath
@@ -118,7 +120,7 @@ def playlist(url, fmt_key, limit=None, output_dir=None):
         console.print("[red]No se pudieron obtener los videos de la lista[/red]")
         return
 
-    playlist_dir = out_dir / (playlist_title or "Videos")
+    playlist_dir = out_dir / safe_dirname(playlist_title, "Videos")
     playlist_dir.mkdir(exist_ok=True)
 
     show_playlist_table(playlist_title or "Lista de Videos", entries)
@@ -185,12 +187,12 @@ def batch(urls, fmt_key, folder_name, output_dir=None, titles=None):
 
     out_dir = Path(output_dir) if output_dir else DOWNLOAD_DIR
     out_dir.mkdir(exist_ok=True)
-    batch_dir = out_dir / folder_name
+    batch_dir = out_dir / safe_dirname(folder_name, "Videos")
     batch_dir.mkdir(exist_ok=True)
 
     show_urls_table(folder_name, urls)
 
-    if not confirm_ask(f"\n  Descargar [cyan]{len(urls)}[/cyan] videos en '[bold]{folder_name}[/bold]'?"):
+    if not confirm_ask(f"\n  Descargar [cyan]{len(urls)}[/cyan] videos en '[bold]{escape(str(folder_name))}[/bold]'?"):
         console.print("[yellow]Cancelado[/yellow]")
         return
 

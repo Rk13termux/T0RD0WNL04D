@@ -5,11 +5,13 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TimeRemainingColumn, TimeElapsedColumn
+from rich.markup import escape
 from rich.table import Table
 from rich.panel import Panel
 from rich.align import Align
 from rich import box
+
+from ui.theme import percent_progress
 
 console = Console()
 
@@ -211,7 +213,7 @@ def show_file_list(files: List[Path], folder: Path):
             size_str = f"{size / (1024**2):.1f} MB"
         else:
             size_str = f"{size / 1024:.1f} KB"
-        table.add_row(str(i), str(rel)[:53], ftype, size_str)
+        table.add_row(str(i), escape(str(rel)[:53]), ftype, size_str)
 
     console.print(Panel(Align.center(table), border_style="bright_red", box=box.ROUNDED))
 
@@ -310,14 +312,7 @@ def transcribe_file(
         segments = []
         info = {}
 
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(bar_width=40),
-            TimeElapsedColumn(),
-            TimeRemainingColumn(),
-            console=console,
-        ) as progress:
+        with percent_progress() as progress:
             task = progress.add_task("[cyan]Transcribiendo...", total=100)
 
             segment_generator, info = model.transcribe(
